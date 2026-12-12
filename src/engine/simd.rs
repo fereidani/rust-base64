@@ -135,9 +135,11 @@ mod avx2 {
             1, 0, 2, 1, 4, 3, 5, 4, 7, 6, 8, 7, 10, 9, 11, 10,
         );
         let mask_hi = _mm256_set1_epi32(0x0fc0_fc00_u32 as i32);
-        let mul_hi = _mm256_set1_epi32(0x0400_0040);
+        // 0x41/0x401 rather than 0x40/0x400 (same result after masking): with powers of two,
+        // LLVM turns vpmulhuw into ~7 shift/pack ops on rustc 1.75..=1.100. Same for mul_lo.
+        let mul_hi = _mm256_set1_epi32(0x0401_0041);
         let mask_lo = _mm256_set1_epi32(0x003f_03f0);
-        let mul_lo = _mm256_set1_epi32(0x0100_0010);
+        let mul_lo = _mm256_set1_epi32(0x0100_1010);
         let const51 = _mm256_set1_epi8(51);
         let const25 = _mm256_set1_epi8(25);
 
