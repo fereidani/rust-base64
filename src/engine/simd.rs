@@ -134,6 +134,12 @@ mod avx2 {
             1, 0, 2, 1, 4, 3, 5, 4, 7, 6, 8, 7, 10, 9, 11, 10,
             1, 0, 2, 1, 4, 3, 5, 4, 7, 6, 8, 7, 10, 9, 11, 10,
         );
+        // `shuf` for a vector loaded 4 bytes before its group (Mula & Lemire, arXiv:1704.00605).
+        #[rustfmt::skip]
+        let shuf_offset = _mm256_setr_epi8(
+            5, 4, 6, 5, 8, 7, 9, 8, 11, 10, 12, 11, 14, 13, 15, 14,
+            1, 0, 2, 1, 4, 3, 5, 4, 7, 6, 8, 7, 10, 9, 11, 10,
+        );
         let mask_hi = _mm256_set1_epi32(0x0fc0_fc00_u32 as i32);
         // 0x41/0x401 rather than 0x40/0x400 (same result after masking): with powers of two,
         // LLVM turns vpmulhuw into ~7 shift/pack ops on rustc 1.75..=1.100. Same for mul_lo.
@@ -143,34 +149,43 @@ mod avx2 {
         let const51 = _mm256_set1_epi8(51);
         let const25 = _mm256_set1_epi8(25);
 
+        // Encodes a shuffled group into 32 bytes at `$o`; the caller checks bounds.
+        macro_rules! encode_group {
+            ($inb:expr, $o:expr) => {{
+                let inb = $inb;
+                let t0 = _mm256_and_si256(inb, mask_hi);
+                let t1 = _mm256_mulhi_epu16(t0, mul_hi);
+                let t2 = _mm256_and_si256(inb, mask_lo);
+                let t3 = _mm256_mullo_epi16(t2, mul_lo);
+                let indices = _mm256_or_si256(t1, t3); // one 6-bit value (0..=63) per byte
+
+                let reduced = _mm256_subs_epu8(indices, const51);
+                let gt25 = _mm256_cmpgt_epi8(indices, const25);
+                let reduced = _mm256_sub_epi8(reduced, gt25);
+                let ascii = _mm256_add_epi8(indices, _mm256_shuffle_epi8(lut, reduced));
+                _mm256_storeu_si256(output.as_mut_ptr().add($o).cast(), ascii);
+            }};
+        }
+
         let mut i = 0usize;
         let mut o = 0usize;
-        // A whole 32-byte vector is read but only 24 bytes are consumed, so 32 input bytes must be
-        // available; the store writes 32 output bytes.
-        while i + 32 <= input.len() && o + 32 <= output.len() {
-            // SAFETY: the loop guard ensures `input[i..i+32]` is in bounds, so this reads 32 valid
-            // bytes; `loadu` has no alignment requirement.
-            let data = _mm256_loadu_si256(input.as_ptr().add(i).cast());
-            // TODO https://arxiv.org/abs/1704.00605 doesn't seem to require this perm step, which
-            // costs 3 cycles, and is slightly different in the reduce phase as well.
-            // Rearrange dwords so low lane = bytes[0..16], high lane = bytes[12..28].
-            let perm = _mm256_permutevar8x32_epi32(data, _mm256_setr_epi32(0, 1, 2, 3, 3, 4, 5, 6));
-            let inb = _mm256_shuffle_epi8(perm, shuf);
-
-            let t0 = _mm256_and_si256(inb, mask_hi);
-            let t1 = _mm256_mulhi_epu16(t0, mul_hi);
-            let t2 = _mm256_and_si256(inb, mask_lo);
-            let t3 = _mm256_mullo_epi16(t2, mul_lo);
-            let indices = _mm256_or_si256(t1, t3); // one 6-bit value (0..=63) per byte
-
-            let reduced = _mm256_subs_epu8(indices, const51);
-            let gt25 = _mm256_cmpgt_epi8(indices, const25);
-            let reduced = _mm256_sub_epi8(reduced, gt25);
-            let ascii = _mm256_add_epi8(indices, _mm256_shuffle_epi8(lut, reduced));
-
-            // SAFETY: the loop guard ensures `output[o..o+32]` is in bounds; `storeu` writes 32
-            // bytes with no alignment requirement.
-            _mm256_storeu_si256(output.as_mut_ptr().add(o).cast(), ascii);
+        // Each group consumes 24 bytes and reads 28.
+        if 28 <= input.len() && 32 <= output.len() {
+            // Nothing precedes the first group, so use two 16-byte loads.
+            // SAFETY: `input[..28]` and `output[..32]` are in bounds.
+            let lo = _mm_loadu_si128(input.as_ptr().cast());
+            let hi = _mm_loadu_si128(input.as_ptr().add(12).cast());
+            let data = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(lo), hi);
+            encode_group!(_mm256_shuffle_epi8(data, shuf), 0);
+            i = 24;
+            o = 32;
+        }
+        // Loading 4 bytes early puts both lanes in place without a cross-lane permute.
+        while i + 28 <= input.len() && o + 32 <= output.len() {
+            // SAFETY: the guard keeps `input[i-4..i+28]` and `output[o..o+32]` in bounds.
+            // `i >= 24`: at `i == 0` the guard equals the `if` above, which advanced `i`.
+            let data = _mm256_loadu_si256(input.as_ptr().add(i - 4).cast());
+            encode_group!(_mm256_shuffle_epi8(data, shuf_offset), o);
             i += 24;
             o += 32;
         }
