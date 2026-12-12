@@ -95,9 +95,10 @@ enum SimdKind {
     UrlSafe,
 }
 
-/// Minimum input length before a SIMD path is used. Below these the setup cost outweighs the gain;
-/// encode needs more data than decode to break even.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+/// Minimum input length before a SIMD path is used. Below these the setup cost outweighs the gain.
+#[cfg(target_arch = "x86_64")]
+const SIMD_MIN_INPUT_ENCODE: usize = 28; // one AVX2 group
+#[cfg(target_arch = "aarch64")]
 const SIMD_MIN_INPUT_ENCODE: usize = 128;
 #[cfg(target_arch = "x86_64")]
 const SIMD_MIN_INPUT_DECODE: usize = 40;
